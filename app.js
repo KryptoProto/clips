@@ -1,10 +1,10 @@
-/* The video tracker. The list and the videos are kept in Google Drive, so every device shows the same. A small server holds the way in. */
+/* The video tracker. The list, the videos and the photos are kept in Google Drive, so every device shows the same. A small server holds the way in. */
 {
   const SERVER = 'https://clips.page-gate.workers.dev', UP = 'https://www.googleapis.com/upload/drive/v3/files';
   const TRY = window.CLIPS_TRY; // Only the preview sets this. It stands in for the server.
   const STATES = { none: 'Not edited', editing: 'Editing', edited: 'Edited' }, SLOTS = { edited: 'Edited', raw: 'Unedited' };
   const $ = id => document.getElementById(id), apple = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-  let items = [], sets = [], inSet = '', drive = { ready: false, email: '' }, ticket = '', loaded = false, show = 'all', sort = 'new', find = '', space = null, bare = false, saving = 0;
+  let items = [], sets = [], inSet = '', drive = { ready: false, email: '' }, ticket = '', loaded = false, show = 'all', sort = 'new', find = '', space = null, bare = false, saving = 0, kind = 'all', picks = null;
   try { bare = localStorage.getItem('clips-bare') === '1'; } catch { /* Pictures are shown. */ }
 
   // Everything on screen is made from text, never from HTML strings.
@@ -22,6 +22,11 @@
   };
   const btn = (text, kind, onclick, more) => h('button', { type: 'button', class: `btn ${kind}`, onclick, ...more }, text);
   const newId = () => [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('');
+  // Browsers don't know every camera's raw photos, so the name decides for those.
+  const PHOTO = /\.(jpe?g|png|heic|heif|webp|gif|tiff?|avif|dng|cr[23]|arw|nef|raf|orf|rw2)$/i;
+  const kindOf = f => /^image\//.test(f.type || '') || (!/^video\//.test(f.type || '') && PHOTO.test(f.name)) ? 'photo' : 'video', isPhoto = v => v.kind === 'photo';
+  // "2 videos", "1 photo" or "2 videos and 1 photo".
+  const things = list => { const p = list.filter(isPhoto).length, v = list.length - p; return [(v || !p) && plural(v, 'video'), p && plural(p, 'photo')].filter(Boolean).join(' and '); };
   const setName = id => sets.find(s => s.id === id)?.name || '';
   const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
   const day = d => { const [y, m, n] = d.split('-').map(Number); return new Date(y, m - 1, n).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }); };
@@ -34,7 +39,7 @@
   const WHY = {
     offline: 'Couldn’t reach the server. Check your connection, then try again.', signed_out: 'You’re signed out. Reload the page to sign in.',
     connect: 'Connect your Google Drive first.', google: 'Google Drive didn’t answer. Try again in a minute.', file: 'That file isn’t in your Google Drive any more, or this site can’t open it.',
-    kind: 'That file isn’t a video.', setup: 'Google Drive isn’t set up for this site yet.', full: 'The list is full.', trashed: 'Your list is in Google Drive’s trash. Restore “Video list.json” there, then try again.', damaged: 'Your list file in Google Drive was changed and can’t be read. Open its earlier versions in Google Drive and restore one.', missing: 'That video was removed on another device.', noset: 'That set was removed on another device. Reload the page.', samename: 'You already have a set with that name.',
+    kind: 'That file isn’t a video or a photo.', mixed: 'A video and a photo can’t share a place on the list. Add the photo on its own.', setup: 'Google Drive isn’t set up for this site yet.', full: 'The list is full.', trashed: 'Your list is in Google Drive’s trash. Restore “Video list.json” there, then try again.', damaged: 'Your list file in Google Drive was changed and can’t be read. Open its earlier versions in Google Drive and restore one.', missing: 'That was removed on another device.', noset: 'That set was removed on another device. Reload the page.', samename: 'You already have a set with that name.',
     late: 'That took too long, or started on another device. Try again.', scope: 'Google Drive wasn’t allowed. Try again and tick its box.', account: 'That’s a different Google account. Disconnect the first one before you switch.',
   };
   class Trouble extends Error { constructor(why) { super(WHY[why] || 'That didn’t work. Try again in a minute.'); this.why = why; } }
@@ -69,11 +74,11 @@
   }
 
   let timer;
-  function toast(text, undo) {
+  function toast(text, undo, label = 'Undo') {
     clearTimeout(timer);
     const hide = () => $('toast').replaceChildren(), top = document.querySelector('dialog[open]') || document.body;
     top.append($('toast')); // A sheet covers the page, so the message goes inside it.
-    $('toast').replaceChildren(h('div', null, h('span', null, text), undo && h('button', { type: 'button', onclick: async () => { hide(); try { await undo(); } catch (e) { toast(e.message); } } }, 'Undo')));
+    $('toast').replaceChildren(h('div', null, h('span', null, text), undo && h('button', { type: 'button', onclick: async () => { hide(); try { await undo(); } catch (e) { toast(e.message); } } }, label)));
     timer = setTimeout(hide, undo ? 8000 : 5000);
   }
 
@@ -85,25 +90,26 @@
     document.querySelector(`[data-tick="${v.id}"]`)?.focus({ preventScroll: true });
   }
   function row(v) {
-    const f = best(v), up = jobs.find(j => j.video === v.id && j.phase !== 'done');
-    return h('li', { class: v.state + (f && !bare ? ' pic' : '') },
-      h('button', { class: 'tick', 'data-tick': v.id, 'aria-label': `${v.name}, edited`, 'aria-pressed': String(v.state === 'edited'), onclick: () => flip(v) }, h('i')),
-      h('button', { class: 'open', onclick: () => openVideo(v) }, h('b', null, v.name),
+    const f = best(v), up = jobs.find(j => j.video === v.id && j.phase !== 'done'), on = picks?.has(v.id);
+    const pick = () => { if (on) picks.delete(v.id); else picks.add(v.id); draw(); document.querySelector(`[data-tick="${v.id}"]`)?.focus({ preventScroll: true }); };
+    return h('li', { class: (picks ? `choice${on ? ' on' : ''}` : v.state) + (f && !bare ? ' pic' : '') },
+      h('button', { class: 'tick', 'data-tick': v.id, 'aria-label': picks ? `Select ${v.name}` : `${v.name}, edited`, 'aria-pressed': String(picks ? on : v.state === 'edited'), onclick: picks ? pick : () => flip(v) }, h('i')),
+      h('button', { class: 'open', onclick: picks ? pick : () => openVideo(v) }, h('b', null, v.name),
         h('span', null, `${v.filmed ? `Filmed ${day(v.filmed)}` : 'No date'}${v.who ? ` with ${v.who}` : ''}`),
         up ? h('span', { class: 'up', 'data-up': v.id }, up.text()) : h('span', null, [!inSet && setName(v.set), f ? `${size(f.size)} in Google Drive` : v.where || 'No file yet'].filter(Boolean).join(', '))),
-      f && !bare && h('button', { class: 'play', 'aria-label': `Watch ${v.name}`, onclick: () => watch(v) }, picture(f), f.secs > 0 && h('span', null, long(f.secs))));
+      f && !bare && h('button', { class: isPhoto(v) ? 'play still' : 'play', 'aria-label': `${isPhoto(v) ? 'See' : 'Watch'} ${v.name}`, onclick: () => watch(v) }, picture(f), f.secs > 0 && h('span', null, long(f.secs))));
   }
   const picture = f => h('img', { src: src('thumb', f), alt: '', loading: 'lazy', decoding: 'async', onerror: e => e.target.remove() });
 
   function draw() {
     if (!loaded) return;
     for (const e of document.querySelectorAll('.needs')) e.hidden = !drive.ready;
-    if (!drive.ready) { $('count').textContent = 'Connect your Google Drive to see your list.'; $('bar').replaceChildren(); $('list').replaceChildren(); return drawDrive(); }
+    if (!drive.ready) { $('count').textContent = 'Connect your Google Drive to see your list.'; $('bar').replaceChildren(); $('list').replaceChildren(); picks = null; drawPicks([]); return drawDrive(); }
     drawSets();
-    // With one set showing, the numbers are for that set.
-    const mine = items.filter(v => !inSet || (inSet === 'none' ? !v.set : v.set === inSet)), count = s => mine.filter(v => v.state === s).length;
+    // With one set showing, or only the photos, the numbers are for those.
+    const mine = items.filter(v => (!inSet || (inSet === 'none' ? !v.set : v.set === inSet)) && (kind === 'all' || isPhoto(v) === (kind === 'photo'))), count = s => mine.filter(v => v.state === s).length;
     const all = mine.length, n = { edited: count('edited'), editing: count('editing'), none: count('none') };
-    $('count').textContent = !all ? inSet ? 'No videos in this set yet.' : 'No videos yet.' : n.edited === all ? `All ${all} are edited.` : `${n.edited} of ${all} edited. ${n.none ? `${n.none} not started` : 'None waiting to start'}${n.editing ? `, ${n.editing} being edited` : ''}.`;
+    $('count').textContent = !all ? inSet ? 'Nothing in this set yet.' : 'Nothing here yet.' : n.edited === all ? `All ${all} are edited.` : `${n.edited} of ${all} edited. ${n.none ? `${n.none} not started` : 'None waiting to start'}${n.editing ? `, ${n.editing} being edited` : ''}.`;
     $('bar').replaceChildren(...['edited', 'editing'].filter(s => n[s]).map(s => { const i = h('i', { class: s }); i.style.width = `${n[s] / all * 100}%`; return i; }));
     $('filters').replaceChildren(...[['all', 'All', all], ['none', 'Not edited', n.none], ['editing', 'Editing', n.editing], ['edited', 'Edited', n.edited]].map(([k, t, c]) =>
       h('button', { type: 'button', id: `show-${k}`, 'aria-pressed': String(show === k), onclick: () => { show = k; draw(); $(`show-${k}`).focus({ preventScroll: true }); } }, h('b', null, String(c)), t)));
@@ -112,18 +118,57 @@
     const hits = mine.filter(v => (show === 'all' || v.state === show) && words.every(w => [v.name, v.who, setName(v.set), v.where, v.notes, v.filmed && day(v.filmed), ...Object.values(v.files).map(f => f.name)].join(' ').toLowerCase().includes(w)));
     // Videos with no date come last, whichever way the dates run.
     hits.sort((a, b) => sort === 'name' ? a.name.localeCompare(b.name, undefined, { numeric: true }) : !a.filmed || !b.filmed ? !a.filmed - !b.filmed : (sort === 'new' ? -1 : 1) * a.filmed.localeCompare(b.filmed));
+    drawPicks(hits);
     const groups = [['editing', 'Editing now'], ['none', 'Not edited'], ['edited', 'Edited']].map(([s, t]) => [t, hits.filter(v => v.state === s)]).filter(([, vs]) => vs.length);
     $('list').replaceChildren(...groups.map(([t, vs]) => h('section', null, h('h2', null, t, ' ', h('span', null, String(vs.length))), h('ul', null, vs.map(row)))));
     if (!hits.length) $('list').append(h('div', { class: 'none' },
-      h('p', null, !items.length ? 'Upload your first videos, or paste a list of file names to add them all at once.' : words.length ? 'No video here matches that search.' : inSet && show === 'all' ? 'This set is empty. Tap Add videos to fill it.' : show === 'none' ? 'Everything has been started.' : `Nothing under ${STATES[show]} right now.`),
-      items.length > 0 && btn('Show all videos', 'quiet', () => { show = 'all'; inSet = ''; find = $('find').value = ''; draw(); })));
+      h('p', null, !items.length ? 'Upload your first videos or photos, or paste a list of file names to add them all at once.' : words.length ? 'Nothing here matches that search.' : kind !== 'all' && show === 'all' ? `There are no ${kind}s here yet.` : inSet && show === 'all' ? 'This set is empty. Tap Add files to fill it.' : show === 'none' ? 'Everything has been started.' : `Nothing under ${STATES[show]} right now.`),
+      items.length > 0 && btn('Show everything', 'quiet', () => { show = 'all'; inSet = ''; $('kind').value = kind = 'all'; find = $('find').value = ''; draw(); })));
     drawDrive();
   }
+  // ---------- choosing several ----------
+  function drawPicks(hits) {
+    $('choose').textContent = picks ? 'Stop selecting' : 'Select';
+    $('choose').hidden = !picks && !items.length;
+    $('picks')?.remove();
+    if (!picks) return;
+    for (const id of picks) if (!get(id)) picks.delete(id);
+    const all = hits.length > 0 && hits.every(v => picks.has(v.id));
+    document.body.append(h('div', { id: 'picks', role: 'group', 'aria-label': 'Selected' }, h('b', { role: 'status' }, `${picks.size} selected`),
+      btn(all ? 'None' : 'All', 'quiet', () => { picks = new Set(all ? [] : hits.map(v => v.id)); draw(); }), btn('Remove', 'bad', () => askRemove([...picks]), { disabled: !picks.size })));
+  }
+  // Removing takes the files out of Google Drive too. They wait in its trash for 30 days, and so does the place on the list.
+  function askRemove(ids) {
+    const vs = ids.map(get).filter(Boolean), files = vs.reduce((n, v) => n + Object.keys(v.files).length, 0), one = vs.length === 1;
+    if (!vs.length) return;
+    if (jobs.some(j => ids.includes(j.video) && j.phase !== 'done')) return toast(`${one ? 'It’s' : 'One of them is'} still uploading. Stop the upload first.`);
+    const what = one ? vs[0].name : things(vs), kept = 'For 30 days you can bring it back under Recently removed. After that, Google deletes the file for good.';
+    sure(`Remove ${what}?`, files ? one ? `It comes off your list, and ${files === 1 ? 'its file goes' : 'its 2 files go'} to the trash in your Google Drive. ${files === 1 ? kept : kept.replace('the file', 'the files')}` : `They come off your list, and their ${plural(files, 'file')} ${files === 1 ? 'goes' : 'go'} to the trash in your Google Drive. For 30 days you can bring them back under Recently removed. After that, Google deletes the files for good.`
+      : `${one ? 'It comes' : 'They come'} off your list. For 30 days you can bring ${one ? 'it' : 'them'} back under Recently removed.`, 'Remove', async () => {
+      const left = await drop(ids, true);
+      picks = null; draw(); readSpace();
+      if (left) toast(`Removed ${what}, but Google Drive didn’t take ${plural(left, 'file')} away.`, async () => { const n = await drop(ids, true); toast(n ? 'Google Drive still didn’t take it. You can delete it in Google Drive itself.' : 'Moved to the trash in Google Drive'); }, 'Try again');
+      else toast(`Removed ${what}`, () => bringBack(ids));
+    });
+  }
+  async function bringBack(ids) {
+    let lost = 0;
+    for (const id of ids) { const r = await api('restore', { id }); put(r.video); lost += r.lost || 0; draw(); }
+    toast(lost ? `Back on your list, but ${plural(lost, 'file')} ${lost === 1 ? 'is' : 'are'} gone from Google Drive.` : 'Back on your list');
+  }
+  async function openGone() {
+    const { gone } = await api('gone');
+    raise('Recently removed', null, h('p', null, gone.length ? 'These can come back for 30 days after you remove them, with their files.' : 'Nothing was removed in the last 30 days.'),
+      gone.length > 0 && h('div', { class: 'files' }, gone.map(g => h('div', { class: 'file' }, h('div', null, h('b', null, g.name), h('span', null, `${g.kind === 'photo' ? 'Photo' : 'Video'}, removed ${new Date(g.at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`)),
+        btn('Bring back', '', e => { const row = e.currentTarget.closest('.file'); working(e.currentTarget, async () => { await bringBack([g.id]); row.remove(); }); })))),
+      h('div', { class: 'row' }, btn('Close', 'quiet', shut)));
+  }
+
   function drawDrive() {
     $('drive').replaceChildren(h('h2', null, 'Google Drive'),
-      ...(!drive.ready ? [h('p', null, 'Your list and your videos are kept in your own Google Drive, so your phone and computer always show the same thing. You connect it once, on one device. This site can only open files it made and videos you pick.'), btn('Connect Google Drive', '', () => toGoogle())]
+      ...(!drive.ready ? [h('p', null, 'Your list, videos and photos are kept in your own Google Drive, so your phone and computer always show the same thing. You connect it once, on one device. This site can only open files it made and files you pick.'), btn('Connect Google Drive', '', () => toGoogle())]
         : [h('p', null, `Connected${drive.email ? ` to ${drive.email}` : ''}. ${space ? `${size(space.used)} used${space.limit ? `, ${size(Math.max(0, space.limit - space.used))} free` : ''}.` : ''} Your list and uploads are in a private folder there${drive.folder ? ` called ${drive.folder}` : ''}.`),
-          h('div', { class: 'row' }, btn('Disconnect', 'quiet', () => sure('Disconnect Google Drive?', 'This disconnects all your devices. Your list and videos stay in your Google Drive, and come back here when you connect it again.', 'Disconnect', async () => { await api('drive-off'); items = []; sets = []; inSet = ''; drive = { ready: false, email: '' }; space = null; draw(); })))]),
+          h('div', { class: 'row' }, btn('Recently removed', 'quiet', e => working(e.currentTarget, openGone)), btn('Disconnect', 'quiet', () => sure('Disconnect Google Drive?', 'This disconnects all your devices. Your list and files stay in your Google Drive, and come back here when you connect it again.', 'Disconnect', async () => { await api('drive-off'); items = []; sets = []; inSet = ''; drive = { ready: false, email: '' }; space = null; draw(); })))]),
       h('div', { class: 'row' }, btn(bare ? 'Show pictures' : 'Hide pictures', 'quiet', () => { bare = !bare; try { localStorage.setItem('clips-bare', bare ? '1' : ''); } catch { /* Kept until the page closes. */ } draw(); }), !TRY && btn('Sign out', 'quiet', () => { if (jobs.some(j => j.phase === 'go')) return toast('Wait for the upload to finish first.'); (window.gateSignOut || Gate.signOut)(); })));
   }
   const readSpace = () => api('space').then(r => { space = r; drawDrive(); }).catch(() => {});
@@ -177,7 +222,7 @@
       if (!d.setname.trim()) return $('v-setname').focus();
       const id = newId(), r = await api(s ? 'set-name' : 'set-add', { id: s?.id || id, name: d.setname });
       sets = r.sets; inSet = s?.id || r.id; show = 'all'; find = $('find').value = ''; shut(); draw(); toast(s ? 'Renamed' : `Made ${setName(inSet)} and its folder in Google Drive`);
-    }), field(d, 'setname', 'Name', { required: true, most: 100 }), !s && h('p', { class: 'sub' }, 'It gets its own folder in your Google Drive. You can add videos to it now or later.'),
+    }), field(d, 'setname', 'Name', { required: true, most: 100 }), !s && h('p', { class: 'sub' }, 'It gets its own folder in your Google Drive. You can add videos and photos to it now or later.'),
     h('div', { class: 'row' }, h('button', { class: 'btn save' }, s ? 'Save' : 'Make set'), btn('Cancel', 'quiet', shut)));
   }
   function drawSets() {
@@ -188,13 +233,13 @@
     $('set').value = inSet;
     const s = sets.find(x => x.id === inSet);
     $('about').hidden = !s;
-    if (s) $('about').replaceChildren(h('h2', null, s.name), h('div', { class: 'row' }, btn('Add videos', '', () => $('upload').click()), !TRY && s.folder && h('a', { class: 'btn quiet', href: `https://drive.google.com/drive/folders/${encodeURIComponent(s.folder)}`, target: '_blank', rel: 'noopener noreferrer' }, 'Open folder'), btn('Rename', 'quiet', () => openSet(s)),
-      btn('Remove set', 'quiet', () => sure(`Remove ${s.name}?`, 'Its videos stay on your list, and its folder and files stay in your Google Drive.', 'Remove set', async () => { sets = (await api('set-remove', { id: s.id })).sets; items = items.map(v => v.set === s.id ? { ...v, set: '' } : v); inSet = ''; draw(); }))));
+    if (s) $('about').replaceChildren(h('h2', null, s.name), h('div', { class: 'row' }, btn('Add files', '', () => $('upload').click()), !TRY && s.folder && h('a', { class: 'btn quiet', href: `https://drive.google.com/drive/folders/${encodeURIComponent(s.folder)}`, target: '_blank', rel: 'noopener noreferrer' }, 'Open folder'), btn('Rename', 'quiet', () => openSet(s)),
+      btn('Remove set', 'quiet', () => sure(`Remove ${s.name}?`, 'What’s in it stays on your list, and its folder and files stay in your Google Drive.', 'Remove set', async () => { sets = (await api('set-remove', { id: s.id })).sets; items = items.map(v => v.set === s.id ? { ...v, set: '' } : v); inSet = ''; draw(); }))));
   }
 
   function openVideo(v) {
     const d = v ? Object.fromEntries(FIELDS.map(k => [k, v[k]])) : { name: '', state: 'none', filmed: today(), who: '', set: here(), where: '', notes: '' };
-    raise(v ? v.name : 'Add a video', e => working(e.submitter || box.querySelector('.save'), async () => {
+    raise(v ? v.name : 'Add without a file', e => working(e.submitter || box.querySelector('.save'), async () => {
       d.name = d.name.trim();
       if (!d.name) return $('v-name').focus();
       if (!await madeSet(d)) return;
@@ -213,28 +258,40 @@
     h('div', { class: 'pair' }, field(d, 'filmed', 'Filmed on', { type: 'date' }), field(d, 'who', 'Who else is in it', { list: true })),
     h('div', { class: 'pair' }, field(d, 'where', 'Where the original is', { list: true }), setField(d)),
     field(d, 'notes', 'Notes', { rows: 3, most: 4000 }),
-    h('div', { class: 'row' }, h('button', { class: 'btn save' }, v ? 'Save' : 'Add video'), btn('Cancel', 'quiet', shut), !v && btn('Paste a list instead', 'quiet', () => openList())),
-    v && h('div', { class: 'end' }, btn('Remove from list', 'bad', e => working(e.currentTarget, async () => {
-      if (jobs.some(j => j.video === v.id && j.phase !== 'done')) return toast('It’s still uploading. Stop the upload first.');
-      const kept = Object.keys(v.files).length > 0;
-      await drop([v.id]); shut(); toast(`Removed ${v.name}.${kept ? ' Its file is still in your Google Drive.' : ''}`, async () => { try { put((await api('restore', { id: v.id })).video); draw(); } catch (x) { toast(x.message); } });
-    }))));
+    h('div', { class: 'row' }, h('button', { class: 'btn save' }, v ? 'Save' : 'Add it'), btn('Cancel', 'quiet', shut), !v && btn('Paste a list instead', 'quiet', () => openList())),
+    v && h('div', { class: 'end' }, btn(`Remove this ${isPhoto(v) ? 'photo' : 'video'}`, 'bad', () => askRemove([v.id]))));
   }
-  async function drop(ids) { for (let i = 0; i < ids.length; i += 500) await api('remove', { ids: ids.slice(i, i + 500) }); items = items.filter(v => !ids.includes(v.id)); draw(); }
+  // With trash, their files go to Google Drive's trash too, a few at a time. Says how many files couldn't be moved.
+  async function drop(ids, trash) {
+    const step = trash ? 10 : 500;
+    let left = 0;
+    for (let i = 0; i < ids.length; i += step) { const some = ids.slice(i, i + step), r = await api('remove', { ids: some, trash }); left += r.left || 0; items = items.filter(v => !some.includes(v.id)); draw(); }
+    return left;
+  }
 
-  // One of a video's two files: the one from the camera and the finished one.
+  function askUnlink(v, slot) {
+    const f = v.files[slot], off = trash => e => working(e.currentTarget, async () => {
+      const r = await api('detach', { id: v.id, slot, trash });
+      put(r.video); draw(); openVideo(r.video); if (trash) readSpace();
+      toast(!trash ? 'Unlinked. The file is still in your Google Drive.' : r.left ? 'Unlinked, but Google Drive didn’t take the file away. You can delete it in Google Drive itself.' : 'The file is in the trash in your Google Drive for 30 days');
+    });
+    raise('Remove this file?', null, h('p', null, `${f.name} is the ${SLOTS[slot].toLowerCase()} file of ${v.name}, which stays on your list.`),
+      h('div', { class: 'row' }, btn('Move it to Google Drive’s trash', '', off(true)), btn('Only unlink it', 'quiet', off(false)), btn('Cancel', 'quiet', () => openVideo(get(v.id) || v))));
+  }
+
+  // One of its two files: the one from the camera and the finished one.
   function slotRow(v, slot) {
-    const f = v.files[slot], up = jobs.find(j => j.video === v.id && j.slot === slot && j.phase !== 'done');
-    return h('div', { class: 'file' }, h('div', null, h('b', null, `${SLOTS[slot]} video`), h('span', up ? { 'data-up': v.id } : null, up ? up.text() : f ? `${f.name}, ${size(f.size)}` : 'No file yet')),
+    const f = v.files[slot], up = jobs.find(j => j.video === v.id && j.slot === slot && j.phase !== 'done'), other = v.files[slot === 'raw' ? 'edited' : 'raw'];
+    return h('div', { class: 'file' }, h('div', null, h('b', null, `${SLOTS[slot]} ${isPhoto(v) ? 'photo' : 'video'}`), h('span', up ? { 'data-up': v.id } : null, up ? up.text() : f ? `${f.name}, ${size(f.size)}` : 'No file yet')),
       up ? btn('Stop', 'quiet', () => { up.stop(); openVideo(get(v.id) || v); })
-        : f ? [btn('Watch', '', () => watch(v, slot)), btn('Unlink', 'quiet', e => working(e.currentTarget, async () => { const n = (await api('detach', { id: v.id, slot })).video; put(n); draw(); openVideo(n); toast('Unlinked. The file is still in your Google Drive.'); }))]
-          : [btn('Upload', '', async () => { const [file] = await pickFiles(false); if (file) { start(v.id, slot, file); openVideo(get(v.id) || v); } }), btn('From Drive', 'quiet', () => toGoogle(true, { id: v.id, slot }))]);
+        : f ? [btn(isPhoto(v) ? 'See' : 'Watch', '', () => watch(v, slot)), btn('Remove', 'quiet', () => askUnlink(v, slot))]
+          : [btn('Upload', '', async () => { const [file] = await pickFiles(false, other && kindOf(other)); if (file && other && kindOf(file) !== kindOf(other)) return toast(WHY.mixed); if (file) { start(v.id, slot, file); openVideo(get(v.id) || v); } }), btn('From Drive', 'quiet', () => toGoogle(true, { id: v.id, slot }))]);
   }
 
   function watch(v, slot = v.files.edited ? 'edited' : 'raw') {
     const f = v.files[slot], both = v.files.edited && v.files.raw, open = `https://drive.google.com/file/d/${encodeURIComponent(f.id)}/view`;
-    const pretend = TRY && !src('watch', f), wrong = h('div', { class: 'wrong', hidden: !pretend }, h('b', null, pretend ? 'Your video plays here' : 'This one won’t play here'), h('p', null, pretend ? 'This one is made up, so there’s nothing to play. Upload one of yours to see how it looks.' : 'It may be a kind of video this browser can’t play, or Google Drive may be busy. Google Drive’s own player can often play it.'));
-    const film = pretend ? null : h('video', { controls: true, playsinline: true, preload: 'metadata', autoplay: true, src: src('watch', f), onerror: () => { film.hidden = true; wrong.hidden = false; } });
+    const pretend = TRY && !src('watch', f), photo = isPhoto(v), wrong = h('div', { class: 'wrong', hidden: !pretend }, h('b', null, pretend ? `Your ${photo ? 'photo shows' : 'video plays'} here` : photo ? 'This photo can’t be shown here yet' : 'This one won’t play here'), h('p', null, photo && !pretend ? 'Google Drive can take a few minutes to get a new photo ready. You can open it in Google Drive now.' : pretend && photo ? 'This one is made up, so there’s nothing to show.' : pretend ? 'This one is made up, so there’s nothing to play. Upload one of yours to see how it looks.' : 'It may be a kind of video this browser can’t play, or Google Drive may be busy. Google Drive’s own player can often play it.'));
+    const film = pretend ? null : photo ? h('img', { class: 'big', src: src('photo', f), alt: v.name, onerror: () => { film.hidden = true; wrong.hidden = false; } }) : h('video', { controls: true, playsinline: true, preload: 'metadata', autoplay: true, src: src('watch', f), onerror: () => { film.hidden = true; wrong.hidden = false; } });
     raise(v.name, null,
       both && h('div', { class: 'state two', role: 'group', 'aria-label': 'Which version' }, Object.entries(SLOTS).map(([k, t]) => h('button', { type: 'button', 'aria-pressed': String(k === slot), onclick: () => watch(v, k) }, t))),
       film, wrong,
@@ -242,61 +299,61 @@
   }
 
   // ---------- many at once ----------
-  const plain = name => name.trim().replace(/^.*[\\/]/, '').replace(/\.(mp4|mov|m4v|mkv|avi|mts|m2ts|webm|wmv|mxf|braw|3gp|mpg)$/i, '').trim().slice(0, 160);
+  const plain = name => name.trim().replace(/^.*[\\/]/, '').replace(/\.(mp4|mov|m4v|mkv|avi|mts|m2ts|webm|wmv|mxf|braw|3gp|mpg)$/i, '').replace(PHOTO, '').trim().slice(0, 160);
   // A date in the name (2025-08-14 or 20250814) becomes the filming date.
   function dated(name) {
     const m = name.match(/(?:^|\D)(20\d\d)[-_.]?(0[1-9]|1[0-2])[-_.]?(0[1-9]|[12]\d|3[01])(?!\d)/);
     return m && new Date(+m[1], +m[2] - 1, +m[3]).getDate() === +m[3] ? `${m[1]}-${m[2]}-${m[3]}` : '';
   }
   function readList(text) {
-    const have = new Set(items.map(v => v.name.toLowerCase())), out = [];
+    const have = new Set(items.map(v => `${v.kind || 'video'} ${v.name}`.toLowerCase())), out = [];
     let twice = 0;
     for (const line of text.split(/\r?\n/)) {
-      const name = plain(line);
+      const name = plain(line), kind = kindOf({ name: line.trim() }), key = `${kind} ${name}`.toLowerCase();
       if (!name) continue;
-      if (have.has(name.toLowerCase())) { twice++; continue; }
-      have.add(name.toLowerCase()); out.push({ name, filmed: dated(name) });
+      if (have.has(key)) { twice++; continue; }
+      have.add(key); out.push({ name, kind });
     }
     return { out, twice };
   }
-  const blank = (name, state, more) => ({ id: newId(), name, state, filmed: dated(name), who: '', set: '', where: '', notes: '', ...more });
+  const blank = (name, state, more) => ({ id: newId(), kind: 'video', name, state, filmed: dated(name), who: '', set: '', where: '', notes: '', ...more });
   async function addAll(list) { for (let i = 0; i < list.length; i += 500) (await api('add', { videos: list.slice(i, i + 500) })).videos.forEach(put); }
   function openList() {
     const d = { text: '', state: 'none', set: here(), where: '' }, found = h('p', { class: 'found', role: 'status' });
-    const look = () => { const { out, twice } = readList(d.text); found.textContent = d.text.trim() ? `${plural(out.length, 'video')} to add${twice ? `, ${twice} already on your list` : ''}.` : ''; };
+    const look = () => { const { out, twice } = readList(d.text); found.textContent = d.text.trim() ? `${things(out)} to add${twice ? `, ${twice} already on your list` : ''}.` : ''; };
     raise('Paste a list', e => working(e.submitter || box.querySelector('.save'), async () => {
       const { out } = readList(d.text);
       if (!out.length) { found.textContent = d.text.trim() ? 'Everything in that list is already here.' : 'Paste at least one name first.'; return $('v-text').focus(); }
       if (!await madeSet(d)) return;
-      const add = out.map(x => blank(x.name, d.state, { set: d.set, where: d.where.trim() }));
+      const add = out.map(x => blank(x.name, d.state, { kind: x.kind, set: d.set, where: d.where.trim() }));
       await addAll(add); show = 'all'; find = $('find').value = '';
-      shut(); draw(); toast(`Added ${plural(add.length, 'video')}`, () => drop(add.map(x => x.id)));
+      shut(); draw(); toast(`Added ${things(add)}`, () => drop(add.map(x => x.id)));
     }),
-    field(d, 'text', 'One video per line', { rows: 6, most: 200000, after: look, placeholder: 'couch 2025-08-14.mp4\nbeach house part 1.mov', hint: 'File names work. A date in the name is filled in for you.' }), found,
+    field(d, 'text', 'One video or photo per line', { rows: 6, most: 200000, after: look, placeholder: 'couch 2025-08-14.mp4\nbeach house part 1.mov', hint: 'File names work. A date in the name is filled in for you.' }), found,
     states(d, 'Are these edited?'),
     h('div', { class: 'pair' }, setField(d), field(d, 'where', 'Where the originals are', { list: true })),
     h('div', { class: 'row' }, h('button', { class: 'btn save' }, 'Add them'), btn('Cancel', 'quiet', shut)));
   }
 
   // Asks whether they're edited, then puts each on the list. A name that's already there without that file gets the file instead of a second row.
-  function sortOut(title, action, names, use) {
+  function sortOut(title, action, files, use) {
     const d = { state: 'none', set: here() };
     raise(title, e => working(e.submitter || box.querySelector('.save'), async () => {
       if (!await madeSet(d)) return;
       const slot = d.state === 'edited' ? 'edited' : 'raw', taken = new Set(), add = [];
-      const to = names.map(n => {
-        const name = plain(n) || 'Untitled video', had = items.find(v => v.name.toLowerCase() === name.toLowerCase() && (!d.set || !v.set || v.set === d.set) && !v.files[slot] && !taken.has(v.id) && !jobs.some(j => j.video === v.id && j.slot === slot && j.phase !== 'done'));
-        const v = had || blank(name, d.state, { set: d.set }); taken.add(v.id); if (!had) add.push(v); return v.id;
+      const to = files.map(f => {
+        const kind = kindOf(f), name = plain(f.name) || `Untitled ${kind}`, had = items.find(v => (v.kind || 'video') === kind && v.name.toLowerCase() === name.toLowerCase() && (!d.set || !v.set || v.set === d.set) && !v.files[slot] && !taken.has(v.id) && !jobs.some(j => j.video === v.id && j.slot === slot && j.phase !== 'done'));
+        const v = had || blank(name, d.state, { kind, set: d.set }); taken.add(v.id); if (!had) add.push(v); return v.id;
       });
       for (const id of to) { const v = get(id); if (v && d.set && !v.set) put((await api('change', { id, set: { set: d.set } })).video); }
       if (add.length) await addAll(add);
-      shut(); show = 'all'; find = $('find').value = ''; draw(); await use(to, slot);
-    }), h('ul', { class: 'names' }, names.slice(0, 6).map(n => h('li', null, n)), names.length > 6 && h('li', null, `and ${names.length - 6} more`)),
-    states(d, names.length === 1 ? 'Is it edited?' : 'Are these edited?'), setField(d), h('div', { class: 'row' }, h('button', { class: 'btn save' }, action), btn('Cancel', 'quiet', shut)));
+      shut(); show = 'all'; $('kind').value = kind = 'all'; find = $('find').value = ''; draw(); await use(to, slot);
+    }), h('ul', { class: 'names' }, files.slice(0, 6).map(f => h('li', null, f.name)), files.length > 6 && h('li', null, `and ${files.length - 6} more`)),
+    states(d, files.length === 1 ? 'Is it edited?' : 'Are these edited?'), setField(d), h('div', { class: 'row' }, h('button', { class: 'btn save' }, action), btn('Cancel', 'quiet', shut)));
   }
 
   // ---------- Google Drive ----------
-    async function toGoogle(pick, wait) {
+  async function toGoogle(pick, wait) {
     if (jobs.some(j => j.phase === 'go')) return toast('Wait for the upload to finish first.');
     try { const { url } = await api('drive-start', { pick: !!pick, wait }); if (url) location.assign(url); } catch (e) { toast(e.message); }
   }
@@ -309,24 +366,25 @@
       const r = await api('drive-finish', { code: p.get('code'), state: p.get('state'), picked: (p.get('picked_file_ids') || '').split(',').filter(Boolean) });
       await load(); readSpace();
       if (!r.pick) return toast('Google Drive is connected');
-      if (!r.files.length) return toast(r.skipped ? 'Only videos can be added here.' : 'No videos were picked.');
+      if (!r.files.length) return toast(r.skipped ? 'Only videos and photos can be added here.' : 'Nothing was picked.');
       if (r.wait) { const { video } = await api('attach', { ...r.wait, file: r.files[0].id }); put(video); draw(); return toast(`Linked to ${video.name}`); }
-      sortOut(`Add ${plural(r.files.length, 'video')} from Google Drive`, 'Add to list', r.files.map(f => f.name), async (ids, slot) => {
+      const all = things(r.files.map(f => ({ kind: kindOf(f) })));
+      sortOut(`Add ${all} from Google Drive`, 'Add to list', r.files, async (ids, slot) => {
         for (const [i, id] of ids.entries()) { put((await api('attach', { id, slot, file: r.files[i].id })).video); draw(); }
-        toast(`Added ${plural(ids.length, 'video')}`);
+        toast(`Added ${all}`);
       });
     } catch (e) { toast(e.message); }
   }
 
   // The input has to be on the page: iPhone Safari can drop one that isn't and never report the choice.
-  const pickFiles = many => new Promise(done => {
+  const pickFiles = (many, only) => new Promise(done => {
     const end = f => { i.remove(); done(f.filter(x => x.size > 0)); };
-    const i = h('input', { type: 'file', accept: 'video/*,.mov,.mp4,.m4v,.mkv,.avi,.mts', multiple: many, class: 'away', tabindex: -1, 'aria-hidden': 'true', onchange: () => end([...i.files]), oncancel: () => end([]) });
+    const i = h('input', { type: 'file', accept: [only !== 'photo' && 'video/*,.mov,.mp4,.m4v,.mkv,.avi,.mts', only !== 'video' && 'image/*,.dng,.cr2,.cr3,.arw,.nef,.raf,.orf,.rw2'].filter(Boolean).join(), multiple: many, class: 'away', tabindex: -1, 'aria-hidden': 'true', onchange: () => end([...i.files]), oncancel: () => end([]) });
     document.body.append(i); i.click();
   });
 
   // ---------- uploads ----------
-  // Each video goes straight from this device to Google Drive in pieces, one video at a time. After a lost connection it carries on from the last piece.
+  // Each file goes straight from this device to Google Drive in pieces, one at a time. After a lost connection it carries on from the last piece.
   const PIECE = 16 * 2 ** 20, KEPT = 'clips-uploads', jobs = [], wait = ms => new Promise(f => setTimeout(f, ms));
   const kept = () => { try { return JSON.parse(localStorage.getItem(KEPT)) || {}; } catch { return {}; } };
   const keep = (key, v) => { try { const all = kept(); if (v) all[key] = v; else delete all[key]; for (const [k, x] of Object.entries(all)) if (Date.now() - x.at > 6 * 864e5) delete all[k]; localStorage.setItem(KEPT, JSON.stringify(all)); } catch { /* It starts again next time. */ } };
@@ -387,8 +445,8 @@
     });
     if (url) { job.sent = await ask(); if (job.sent < 0) { url = ''; keep(job.key, null); } }
     if (!url) url = await again(job, async () => {
-      const type = file.type || 'video/mp4', p = await drivePass(job.slot, job.video);
-      const r = await send(job, `${UP}?uploadType=resumable&fields=id`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Upload-Content-Type': type, 'X-Upload-Content-Length': String(file.size) }, body: JSON.stringify({ name: file.name, mimeType: type, parents: [p.folder] }) });
+      const type = file.type || (kindOf(file) === 'photo' ? '' : 'video/mp4'), p = await drivePass(job.slot, job.video);
+      const r = await send(job, `${UP}?uploadType=resumable&fields=id`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(type && { 'X-Upload-Content-Type': type }), 'X-Upload-Content-Length': String(file.size) }, body: JSON.stringify({ name: file.name, ...(type && { mimeType: type }), parents: [p.folder] }) });
       if (r.status === 401) { pass = null; throw new Trouble('google'); }
       const to = r.headers.get('Location');
       if (!r.ok || !to?.startsWith('https://www.googleapis.com/upload/')) throw await full(r);
@@ -417,12 +475,14 @@
   // ---------- the page ----------
   $('upload').onclick = async () => {
     const files = await pickFiles(true);
-    if (files.length) sortOut(`Upload ${plural(files.length, 'video')}`, 'Upload', files.map(f => f.name), async (ids, slot) => { ids.forEach((id, i) => start(id, slot, files[i])); toast('Keep this page open until it’s done.'); });
+    if (files.length) sortOut(`Upload ${things(files.map(f => ({ kind: kindOf(f) })))}`, 'Upload', files, async (ids, slot) => { ids.forEach((id, i) => start(id, slot, files[i])); toast('Keep this page open until it’s done.'); });
   };
   $('pick').onclick = () => toGoogle(true);
   $('add').onclick = () => openVideo();
   $('newset').onclick = () => openSet();
   $('set').onchange = e => { inSet = e.target.value; draw(); };
+  $('sort').after(h('select', { id: 'kind', 'aria-label': 'Show videos or photos', onchange: e => { kind = e.target.value; draw(); } }, h('option', { value: 'all' }, 'Videos and photos'), h('option', { value: 'video' }, 'Videos'), h('option', { value: 'photo' }, 'Photos')),
+    btn('Select', 'quiet', () => { picks = picks ? null : new Set(); draw(); }, { id: 'choose' }));
   $('tip').hidden = !apple;
   $('find').oninput = e => { find = e.target.value; draw(); };
   $('sort').onchange = e => { sort = e.target.value; draw(); };
