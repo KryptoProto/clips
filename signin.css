@@ -1,0 +1,12 @@
+@font-face{font-family:Gabarito;src:url(fonts/gabarito.woff2) format("woff2");font-weight:400 900;font-display:swap}
+:root{color-scheme:dark}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;min-height:100svh;display:grid;place-items:center;padding:24px;background:#181b24;color:#fff;font:17px/1.5 Gabarito,system-ui,sans-serif}
+.card{width:100%;max-width:360px;background:#252a37;border-radius:28px;padding:28px 24px}
+h1{font-size:34px;line-height:1.05;letter-spacing:-.015em;margin:0 0 18px}
+label{display:block;font-size:15px;font-weight:600;color:#bdc5d6;margin:14px 0 6px}
+input{width:100%;font:inherit;font-size:16px;min-height:48px;padding:10px 14px;border-radius:14px;border:1px solid #78829a;background:#101219;color:inherit}
+:focus-visible{outline:3px solid #5bcefa;outline-offset:2px}
+button{width:100%;min-height:50px;margin-top:22px;font:inherit;font-weight:700;border:0;border-radius:99px;cursor:pointer;background:#5bcefa;color:#14161d}
+button:disabled{opacity:.55;cursor:default}
+#msg{min-height:1.5em;margin:14px 0 0;font-size:15px}#wait{color:#bdc5d6}

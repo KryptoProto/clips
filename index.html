@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://vibe.alyxyeen.com https://glowup.alyxyeen.com; style-src 'self' 'unsafe-inline'; font-src 'self' https://vibe.alyxyeen.com; img-src 'self' data: https://clips.page-gate.workers.dev; media-src https://clips.page-gate.workers.dev; connect-src 'self' https://page-gate.page-gate.workers.dev https://clips.page-gate.workers.dev https://www.googleapis.com https://vibe.alyxyeen.com https://glowup.alyxyeen.com; manifest-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Sign in</title>
+<meta name="site-version" content="2026-12-26.1">
+<meta name="theme-color" content="#181b24">
+<meta name="color-scheme" content="dark">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="signin.css">
+<script src="https://glowup.alyxyeen.com/gate.js?v=2"></script>
+</head>
+<body>
+<p id="wait" role="status">Loading</p>
+<main class="card" id="card" hidden>
+  <h1>Sign in</h1>
+  <form id="f">
+    <label for="u">Username</label>
+    <input id="u" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+    <label for="p">Password</label>
+    <input id="p" name="password" type="password" autocomplete="current-password" required>
+    <button id="go" type="submit">Sign in</button>
+    <p id="msg" role="status" aria-live="polite"></p>
+  </form>
+</main>
+<noscript>Turn on JavaScript to sign in.</noscript>
+<script src="signin.js"></script>
+</body>
+</html>
