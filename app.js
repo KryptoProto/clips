@@ -4,7 +4,7 @@
   const TRY = window.CLIPS_TRY; // Only the preview sets this. It stands in for the server.
   const STATES = { none: 'Not edited', editing: 'Editing', edited: 'Edited' }, SLOTS = { edited: 'Edited', raw: 'Unedited' };
   const $ = id => document.getElementById(id), apple = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-  let items = [], sets = [], inSet = '', drive = { ready: false, email: '' }, ticket = '', loaded = false, show = 'all', sort = 'new', find = '', space = null, bare = false, saving = 0, kind = 'all', picks = null;
+  let items = [], sets = [], inSet = '', drive = { ready: false, email: '' }, ticket = '', loaded = false, show = 'all', sort = 'new', find = '', space = null, bare = false, saving = 0, kind = 'all', picks = null, plans = null;
   try { bare = localStorage.getItem('clips-bare') === '1'; } catch { /* Pictures are shown. */ }
 
   // Everything on screen is made from text, never from HTML strings.
@@ -40,7 +40,7 @@
     offline: 'Couldn’t reach the server. Check your connection, then try again.', signed_out: 'You’re signed out. Reload the page to sign in.',
     connect: 'Connect your Google Drive first.', google: 'Google Drive didn’t answer. Try again in a minute.', file: 'That file isn’t in your Google Drive any more, or this site can’t open it.',
     kind: 'That file isn’t a video or a photo.', mixed: 'A video and a photo can’t share a place on the list. Add the photo on its own.', setup: 'Google Drive isn’t set up for this site yet.', full: 'The list is full.', trashed: 'Your list is in Google Drive’s trash. Restore “Video list.json” there, then try again.', damaged: 'Your list file in Google Drive was changed and can’t be read. Open its earlier versions in Google Drive and restore one.', missing: 'That was removed on another device.', noset: 'That set was removed on another device. Reload the page.', samename: 'You already have a set with that name.',
-    late: 'That took too long, or started on another device. Try again.', scope: 'Google Drive wasn’t allowed. Try again and tick its box.', account: 'That’s a different Google account. Disconnect the first one before you switch.',
+    planner: 'The Plan tab on your dashboard didn’t answer. Try again in a minute.', late: 'That took too long, or started on another device. Try again.', scope: 'Google Drive wasn’t allowed. Try again and tick its box.', account: 'That’s a different Google account. Disconnect the first one before you switch.',
   };
   class Trouble extends Error { constructor(why) { super(WHY[why] || 'That didn’t work. Try again in a minute.'); this.why = why; } }
   async function api(name, body) {
@@ -60,9 +60,9 @@
   async function load() {
     let r;
     try { r = await api('load'); } catch (e) { if (e.why !== 'connect') throw e; r = await api('load'); } // Google ended the connection, so the page asks to connect again.
-    const same = loaded && JSON.stringify([r.videos, r.sets, r.drive]) === JSON.stringify([items, sets, drive]);
+    const same = loaded && JSON.stringify([r.videos, r.sets, r.drive, r.plans || null]) === JSON.stringify([items, sets, drive, plans]);
     ticket = r.ticket;
-    if (!same) { ({ videos: items, sets, drive } = r); loaded = true; draw(); }
+    if (!same) { ({ videos: items, sets, drive } = r); plans = r.plans || null; loaded = true; draw(); }
   }
   // Shows a change at once, and puts it back if the server doesn't take it.
   async function change(v, set, said) {
@@ -82,6 +82,31 @@
     timer = setTimeout(hide, undo ? 8000 : 5000);
   }
 
+  // ---------- the Plan tab on the dashboard ----------
+  // Where a video stands there. One that was posted by hand before is noted here instead.
+  const when = p => { const [y, m, n] = p.date.split('-').map(Number), [a, b] = p.time.split(':').map(Number); return `${new Date(y, m - 1, n).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })}, ${a % 12 || 12}${b ? `:${String(b).padStart(2, '0')}` : ''} ${a < 12 ? 'AM' : 'PM'}`; };
+  function stands(v) {
+    const p = plans?.[v.id];
+    if (p?.status === 'posted') return { is: 'posted', text: `Posted ${day(p.date)}`, link: p.link || v.link, post: p };
+    if (p) return { is: 'planned', text: `${p.status === 'ready' ? 'Going out' : 'Drafted for'} ${when(p)}`, post: p };
+    return v.posted || v.link ? { is: 'posted', text: v.posted ? `Posted ${day(v.posted)}` : 'Posted', link: v.link } : null;
+  }
+  const PLAN = 'https://vibe.alyxyeen.com/#plan';
+  const toPlan = post => TRY?.open ? TRY.open(post) : window.open(post ? `${PLAN}-edit=${encodeURIComponent(post.id)}` : PLAN, '_blank', 'noopener');
+  async function planIt(v) {
+    const { post, had } = await api('plan', { id: v.id });
+    plans = { ...plans, [v.id]: post }; draw();
+    toast(had ? `It’s already drafted for ${when(post)}` : `Drafted for ${when(post)}`, () => toPlan(post), 'Open it');
+  }
+  // The line in a video's sheet that says where it stands, and plans it.
+  function planRow(v) {
+    const s = stands(v), row = h('div', { class: 'file plan' });
+    const fill = () => { const s = stands(get(v.id) || v); row.replaceChildren(h('div', null, h('b', null, s ? s.text : 'Not planned yet'), h('span', null, !s ? 'This adds a draft to the next open day on your Plan tab.' : s.is === 'posted' ? s.link ? 'Its link on X is saved.' : 'Its link on X isn’t saved yet.' : s.post.status === 'ready' ? 'You get a reminder when it’s time.' : 'Check the draft, then set it ready.')),
+      ...(!s ? [btn('Plan this post', '', e => working(e.currentTarget, async () => { await planIt(get(v.id) || v); fill(); }))] : [s.link && h('a', { class: 'btn quiet', href: s.link, target: '_blank', rel: 'noopener noreferrer' }, 'Open on X'), s.post && btn('Open plan', 'quiet', () => toPlan(s.post))].filter(Boolean))); };
+    fill();
+    return s || v.state === 'edited' ? row : null;
+  }
+
   // ---------- the list ----------
   const best = v => v.files.edited || v.files.raw;
   function flip(v) {
@@ -96,7 +121,8 @@
       h('button', { class: 'tick', 'data-tick': v.id, 'aria-label': picks ? `Select ${v.name}` : `${v.name}, edited`, 'aria-pressed': String(picks ? on : v.state === 'edited'), onclick: picks ? pick : () => flip(v) }, h('i')),
       h('button', { class: 'open', onclick: picks ? pick : () => openVideo(v) }, h('b', null, v.name),
         h('span', null, `${v.filmed ? `Filmed ${day(v.filmed)}` : 'No date'}${v.who ? ` with ${v.who}` : ''}`),
-        up ? h('span', { class: 'up', 'data-up': v.id }, up.text()) : h('span', null, [!inSet && setName(v.set), f ? `${size(f.size)} in Google Drive` : v.where || 'No file yet'].filter(Boolean).join(', '))),
+        up ? h('span', { class: 'up', 'data-up': v.id }, up.text()) : h('span', null, [!inSet && setName(v.set), f ? `${size(f.size)} in Google Drive` : v.where || 'No file yet'].filter(Boolean).join(', ')),
+        stands(v) && h('span', { class: `stands ${stands(v).is}` }, stands(v).text)),
       f && !bare && h('button', { class: isPhoto(v) ? 'play still' : 'play', 'aria-label': `${isPhoto(v) ? 'See' : 'Watch'} ${v.name}`, onclick: () => watch(v) }, picture(f), f.secs > 0 && h('span', null, long(f.secs))));
   }
   const picture = f => h('img', { src: src('thumb', f), alt: '', loading: 'lazy', decoding: 'async', onerror: e => e.target.remove() });
@@ -115,7 +141,7 @@
       h('button', { type: 'button', id: `show-${k}`, 'aria-pressed': String(show === k), onclick: () => { show = k; draw(); $(`show-${k}`).focus({ preventScroll: true }); } }, h('b', null, String(c)), t)));
 
     const words = find.toLowerCase().split(/\s+/).filter(Boolean);
-    const hits = mine.filter(v => (show === 'all' || v.state === show) && words.every(w => [v.name, v.who, setName(v.set), v.where, v.notes, v.filmed && day(v.filmed), ...Object.values(v.files).map(f => f.name)].join(' ').toLowerCase().includes(w)));
+    const hits = mine.filter(v => (show === 'all' || v.state === show) && words.every(w => [v.name, v.who, v.caption, v.tag, setName(v.set), v.where, v.notes, v.filmed && day(v.filmed), ...Object.values(v.files).map(f => f.name)].join(' ').toLowerCase().includes(w)));
     // Videos with no date come last, whichever way the dates run.
     hits.sort((a, b) => sort === 'name' ? a.name.localeCompare(b.name, undefined, { numeric: true }) : !a.filmed || !b.filmed ? !a.filmed - !b.filmed : (sort === 'new' ? -1 : 1) * a.filmed.localeCompare(b.filmed));
     drawPicks(hits);
@@ -198,8 +224,14 @@
     o.hint && h('small', null, o.hint));
   const states = (d, label) => h('fieldset', null, h('legend', null, label), h('div', { class: 'state' }, Object.entries(STATES).map(([k, t]) =>
     h('label', null, h('input', { type: 'radio', name: 'state', value: k, checked: d.state === k, onchange: () => { d.state = k; } }), h('span', null, t)))));
-  const FIELDS = ['name', 'state', 'filmed', 'who', 'set', 'where', 'notes'], here = () => sets.some(s => s.id === inSet) ? inSet : '';
+  const FIELDS = ['name', 'state', 'filmed', 'who', 'set', 'where', 'notes'], MORE = ['caption', 'tag', 'release', 'posted', 'link'], RELEASES = { '': 'Not noted', need: 'Not on file yet', yes: 'On file' }, here = () => sets.some(s => s.id === inSet) ? inSet : '';
 
+  // Only whether it's on file. The records themselves stay in the shoot planner.
+  function releaseField(d) {
+    const pick = h('select', { id: 'v-release', onchange: () => { d.release = pick.value; } }, Object.entries(RELEASES).map(([k, t]) => h('option', { value: k }, t)));
+    pick.value = d.release;
+    return h('div', { class: 'field' }, h('label', { for: 'v-release' }, 'Release from anyone else in it'), pick);
+  }
   // Which set it belongs to. Choosing a new one makes it, and its folder, when the sheet is saved.
   function setField(d) {
     d.newSet = '';
@@ -238,13 +270,16 @@
   }
 
   function openVideo(v) {
-    const d = v ? Object.fromEntries(FIELDS.map(k => [k, v[k]])) : { name: '', state: 'none', filmed: today(), who: '', set: here(), where: '', notes: '' };
+    // What the post needs is only asked for once it's on the list, so adding many stays quick.
+    const KEYS = v ? [...FIELDS, ...MORE] : FIELDS, d = v ? Object.fromEntries(KEYS.map(k => [k, v[k] || ''])) : { name: '', state: 'none', filmed: today(), who: '', set: here(), where: '', notes: '' };
     raise(v ? v.name : 'Add without a file', e => working(e.submitter || box.querySelector('.save'), async () => {
       d.name = d.name.trim();
       if (!d.name) return $('v-name').focus();
       if (!await madeSet(d)) return;
       if (v) {
-        const now = get(v.id) || v, set = Object.fromEntries(FIELDS.filter(k => d[k].trim() !== v[k]).map(k => [k, d[k].trim()])), was = Object.fromEntries(Object.keys(set).map(k => [k, now[k]]));
+        const now = get(v.id) || v, set = Object.fromEntries(KEYS.filter(k => d[k].trim() !== (v[k] || '')).map(k => [k, d[k].trim()])), was = Object.fromEntries(Object.keys(set).map(k => [k, now[k] || '']));
+        if (d.tag.trim() && !/^@?\w{1,15}$/.test(d.tag.trim())) { $('v-tag').closest('details').open = true; $('v-tag').focus(); return toast('A name on X has only letters, numbers and _.'); }
+        if (d.link.trim() && !/(?:x|twitter)\.com\/[\w/]+\/status\/\d+/i.test(d.link)) { $('v-link').closest('details').open = true; $('v-link').focus(); return toast('That isn’t a link to a post on X.'); }
         if (Object.keys(set).length) { const r = await api('change', { id: v.id, set }); put(r.video); shut(); draw(); toast(r.stayed ? 'Saved, but Google Drive couldn’t move its file to the new folder.' : 'Saved', () => change(get(v.id), was)); } else shut();
       } else {
         const x = { id: newId(), ...Object.fromEntries(FIELDS.map(k => [k, d[k]])) };
@@ -252,11 +287,15 @@
         show = 'all'; find = $('find').value = ''; shut(); draw(); toast(`Added ${x.name}`, () => drop([x.id]));
       }
     }),
-    v && h('div', { class: 'files' }, Object.keys(SLOTS).map(slot => slotRow(v, slot))),
+    v && h('div', { class: 'files' }, planRow(v), Object.keys(SLOTS).map(slot => slotRow(v, slot))),
     states(d, 'Is it edited?'),
     field(d, 'name', 'Name', { required: true }),
     h('div', { class: 'pair' }, field(d, 'filmed', 'Filmed on', { type: 'date' }), field(d, 'who', 'Who else is in it', { list: true })),
     h('div', { class: 'pair' }, field(d, 'where', 'Where the original is', { list: true }), setField(d)),
+    v && h('details', { class: 'post', open: v.state === 'edited' && !stands(v) }, h('summary', null, 'For the post'),
+      field(d, 'caption', 'Caption', { rows: 3, most: 5000, hint: 'The Plan tab copies this into the draft.' }),
+      h('div', { class: 'pair' }, field(d, 'tag', 'Who to tag on X', { placeholder: '@name', most: 16 }), releaseField(d)),
+      h('div', { class: 'pair' }, field(d, 'posted', 'Already posted on', { type: 'date' }), field(d, 'link', 'Its link on X', { placeholder: 'Only if you posted it before', most: 300 }))),
     field(d, 'notes', 'Notes', { rows: 3, most: 4000 }),
     h('div', { class: 'row' }, h('button', { class: 'btn save' }, v ? 'Save' : 'Add it'), btn('Cancel', 'quiet', shut), !v && btn('Paste a list instead', 'quiet', () => openList())),
     v && h('div', { class: 'end' }, btn(`Remove this ${isPhoto(v) ? 'photo' : 'video'}`, 'bad', () => askRemove([v.id]))));
